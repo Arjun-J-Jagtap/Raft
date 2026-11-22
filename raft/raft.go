@@ -183,11 +183,46 @@ func (rf *Raft) ticker() {
 	for !rf.killed() {
 		rf.mu.Lock()
 		if rf.role != leader && time.Now().After(rf.electionDeadline) {
-			rf.dlog("election timeout")
-			// TODO(election): start an election instead (S8).
-			rf.resetElectionTimer()
+			rf.startElection()
 		}
 		rf.mu.Unlock()
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// startElection begins a new term as a candidate and asks every peer for its
+// vote (§5.2). Callers must hold rf.mu.
+func (rf *Raft) startElection() {
+	rf.currentTerm++
+	rf.role = candidate
+	rf.votedFor = rf.me
+	rf.resetElectionTimer()
+	rf.dlog("starts election")
+
+	last := len(rf.log) - 1
+	args := RequestVoteArgs{
+		Term:         rf.currentTerm,
+		CandidateID:  rf.me,
+		LastLogIndex: last,
+		LastLogTerm:  rf.log[last].Term,
+	}
+	for peer := range rf.n {
+		if peer != rf.me {
+			go rf.requestVote(peer, args)
+		}
+	}
+}
+
+// requestVote asks one peer for its vote and handles the reply. It sends
+// without holding rf.mu, so a slow or unreachable peer blocks nothing else.
+func (rf *Raft) requestVote(peer int, args RequestVoteArgs) {
+	var reply RequestVoteReply
+	if !rf.sendRequestVote(peer, &args, &reply) {
+		return
+	}
+
+	rf.mu.Lock()
+	defer rf.mu.Unlock()
+	rf.dlog("vote from S%d in T%d: granted=%v", peer, reply.Term, reply.VoteGranted)
+	// TODO(election): count votes and become leader on a majority (S9).
 }
