@@ -8,8 +8,18 @@
 package raft
 
 import (
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
+	"time"
+)
+
+type role int
+
+const (
+	follower role = iota
+	candidate
+	leader
 )
 
 // Raft is one server's view of the replicated log.
@@ -21,6 +31,8 @@ type Raft struct {
 	persister *Persister
 	applyCh   chan<- ApplyMsg
 	dead      atomic.Bool
+
+	role role // follower, candidate or leader
 
 	// Persistent state on all servers (Figure 2). Must reach stable
 	// storage before replying to any RPC that observed or changed it.
@@ -70,8 +82,7 @@ func Make(me, n int, transport Transport, persister *Persister, applyCh chan<- A
 func (rf *Raft) State() (term int, isLeader bool) {
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
-	// TODO(election): track this server's role.
-	return rf.currentTerm, false
+	return rf.currentTerm, rf.role == leader
 }
 
 // Start proposes command for the replicated log. If this server is not the
@@ -145,4 +156,15 @@ func (rf *Raft) readPersist(data []byte) {
 		return
 	}
 	// TODO(persistence): decode what persist wrote.
+}
+
+// becomeFollower steps down to follower, moving to term if it is newer
+// (which also clears the vote). Callers must hold rf.mu
+func (rf *Raft) becomeFollower(term int) {
+	if term > rf.currentTerm {
+		rf.currentTerm = term
+		rf.votedFor = -1
+	}
+	rf.role = follower
+	rf.dlog("becomes follower")
 }
