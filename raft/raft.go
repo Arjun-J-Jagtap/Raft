@@ -153,9 +153,22 @@ func (rf *Raft) RequestVote(args *RequestVoteArgs, reply *RequestVoteReply) {
 func (rf *Raft) AppendEntries(args *AppendEntriesArgs, reply *AppendEntriesReply) {
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
-	// TODO(replication): reject stale terms, check PrevLogIndex/PrevLogTerm,
-	// truncate conflicting entries, append, and advance commitIndex.
+
+	if args.Term < rf.currentTerm {
+		reply.Term = rf.currentTerm
+		reply.Success = false
+		return
+	}
+
+	// args.LeaderID is the leader for args.Term. A higher term moves us to
+	// it; a candidate in the same term steps down and keeps its vote.
+	rf.becomeFollower(args.Term)
+	rf.resetElectionTimer()
+
 	reply.Term = rf.currentTerm
+
+	// TODO(replication): check PrevLogIndex/PrevLogTerm, truncate
+	// conflicting entries, append, advance commitIndex, set reply.Success.
 }
 
 // InstallSnapshot replaces a far-behind follower's log prefix with the
@@ -274,4 +287,51 @@ func (rf *Raft) requestVote(peer int, args RequestVoteArgs, votes *int) {
 func (rf *Raft) becomeLeader() {
 	rf.role = leader
 	rf.dlog("becomes leader")
+	go rf.heartbeatLoop(rf.currentTerm)
+}
+
+// heartbeatInterval is how often a leader contacts each follower. It must be
+// well under the 300ms minimum election timeout (§5.6).
+const heartbeatInterval = 100 * time.Millisecond
+
+// heartbeatLoop sends AppendEntries to every peer each heartbeatInterval for
+// as long as this server is leader in term. A loop left over from an earlier
+// term notices the change and exits.
+func (rf *Raft) heartbeatLoop(term int) {
+	for !rf.killed() {
+		rf.mu.Lock()
+		if rf.role != leader || rf.currentTerm != term {
+			rf.mu.Unlock()
+			return
+		}
+		// TODO(replication): fill in PrevLogIndex, PrevLogTerm and Entries
+		// per peer from nextIndex (S15).
+		args := AppendEntriesArgs{
+			Term:         rf.currentTerm,
+			LeaderID:     rf.me,
+			LeaderCommit: rf.commitIndex,
+		}
+		rf.mu.Unlock()
+
+		for peer := range rf.n {
+			if peer != rf.me {
+				go rf.sendHeartbeat(peer, args)
+			}
+		}
+		time.Sleep(heartbeatInterval)
+	}
+}
+
+// sendHeartbeat sends one AppendEntries to peer and handles the reply.
+func (rf *Raft) sendHeartbeat(peer int, args AppendEntriesArgs) {
+	var reply AppendEntriesReply
+	if !rf.sendAppendEntries(peer, &args, &reply) {
+		return
+	}
+
+	rf.mu.Lock()
+	defer rf.mu.Unlock()
+	if reply.Term > rf.currentTerm {
+		rf.becomeFollower(reply.Term)
+	}
 }
