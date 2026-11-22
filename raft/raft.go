@@ -119,9 +119,33 @@ func (rf *Raft) killed() bool {
 func (rf *Raft) RequestVote(args *RequestVoteArgs, reply *RequestVoteReply) {
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
-	// TODO(election): grant at most one vote per term, and only to a
-	// candidate whose log is at least as up to date as ours.
+
+	if args.Term < rf.currentTerm {
+		reply.VoteGranted = false
+		reply.Term = rf.currentTerm
+		return
+	}
+
+	if args.Term > rf.currentTerm {
+		rf.becomeFollower(args.Term)
+	}
+
 	reply.Term = rf.currentTerm
+
+	canVote := rf.votedFor == -1 || rf.votedFor == args.CandidateID
+
+	// §5.4.1: compare last terms first; only on a tie does length decide.
+	last := len(rf.log) - 1
+	lastTerm := rf.log[last].Term
+	upToDate := args.LastLogTerm > lastTerm ||
+		(args.LastLogTerm == lastTerm && args.LastLogIndex >= last)
+
+	if canVote && upToDate {
+		rf.votedFor = args.CandidateID
+		rf.resetElectionTimer()
+		reply.VoteGranted = true
+		rf.dlog("votes for S%d", args.CandidateID)
+	}
 }
 
 // AppendEntries handles log replication and heartbeats from the leader
@@ -206,16 +230,18 @@ func (rf *Raft) startElection() {
 		LastLogIndex: last,
 		LastLogTerm:  rf.log[last].Term,
 	}
+
+	votes := 1
 	for peer := range rf.n {
 		if peer != rf.me {
-			go rf.requestVote(peer, args)
+			go rf.requestVote(peer, args, &votes)
 		}
 	}
 }
 
 // requestVote asks one peer for its vote and handles the reply. It sends
 // without holding rf.mu, so a slow or unreachable peer blocks nothing else.
-func (rf *Raft) requestVote(peer int, args RequestVoteArgs) {
+func (rf *Raft) requestVote(peer int, args RequestVoteArgs, votes *int) {
 	var reply RequestVoteReply
 	if !rf.sendRequestVote(peer, &args, &reply) {
 		return
@@ -224,5 +250,28 @@ func (rf *Raft) requestVote(peer int, args RequestVoteArgs) {
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
 	rf.dlog("vote from S%d in T%d: granted=%v", peer, reply.Term, reply.VoteGranted)
-	// TODO(election): count votes and become leader on a majority (S9).
+
+	if reply.Term > rf.currentTerm {
+		rf.becomeFollower(reply.Term)
+		return
+	}
+
+	if (rf.role != candidate) || (rf.currentTerm != args.Term) {
+		return
+	}
+
+	if reply.VoteGranted {
+		*votes++
+	}
+
+	if *votes > rf.n/2 {
+		rf.becomeLeader()
+	}
+}
+
+// becomeLeader takes over as leader after winning an election.
+// Callers must hold rf.mu.
+func (rf *Raft) becomeLeader() {
+	rf.role = leader
+	rf.dlog("becomes leader")
 }
