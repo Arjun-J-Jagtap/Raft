@@ -32,7 +32,8 @@ type Raft struct {
 	applyCh   chan<- ApplyMsg
 	dead      atomic.Bool
 
-	role role // follower, candidate or leader
+	role             role // follower, candidate or leader
+	electionDeadline time.Time
 
 	// Persistent state on all servers (Figure 2). Must reach stable
 	// storage before replying to any RPC that observed or changed it.
@@ -69,9 +70,9 @@ func Make(me, n int, transport Transport, persister *Persister, applyCh chan<- A
 	}
 	rf.readPersist(persister.ReadRaftState())
 
-	// TODO(election): start the ticker that turns a follower into a
-	// candidate when it hears nothing from a leader for a randomized
-	// election timeout.
+	rf.resetElectionTimer()
+	go rf.ticker()
+
 	// TODO(replication): start the goroutine that delivers committed
 	// entries on applyCh.
 	return rf
@@ -167,4 +168,26 @@ func (rf *Raft) becomeFollower(term int) {
 	}
 	rf.role = follower
 	rf.dlog("becomes follower")
+}
+
+// resetElectionTimer picks a new random election deadline 300-600ms from now.
+// Callers must hold rf.mu.
+func (rf *Raft) resetElectionTimer() {
+	timeout := 300*time.Millisecond + rand.N(300*time.Millisecond)
+	rf.electionDeadline = time.Now().Add(timeout)
+}
+
+// ticker runs for the life of the server and starts an election whenever the
+// election deadline passes without word from a leader.
+func (rf *Raft) ticker() {
+	for !rf.killed() {
+		rf.mu.Lock()
+		if rf.role != leader && time.Now().After(rf.electionDeadline) {
+			rf.dlog("election timeout")
+			// TODO(election): start an election instead (S8).
+			rf.resetElectionTimer()
+		}
+		rf.mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+	}
 }
