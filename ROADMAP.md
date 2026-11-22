@@ -42,26 +42,26 @@ phases 1–3, stress script, CI.
 
 ## Phase 2: Leader election (§5.2), ~4h
 
-- [ ] **2.1 Roles.** Add a role field (follower / candidate / leader). Make `State()` return
+- [x] **2.1 Roles.** Add a role field (follower / candidate / leader). Make `State()` return
       `isLeader` correctly.
-- [ ] **2.2 The term rule.** Write one helper, e.g. `becomeFollower(term)`: become follower and, only
+- [x] **2.2 The term rule.** Write one helper, e.g. `becomeFollower(term)`: become follower and, only
       if the term increased, set `currentTerm` and clear `votedFor`. Call it whenever *any* RPC or
       reply carries a higher term, and when a candidate hears from the leader of its own term
       (clearing `votedFor` there would allow a second vote in the same term).
-- [ ] **2.3 Election timer.** Store when you last heard from a valid leader, plus a randomized
+- [x] **2.3 Election timer.** Store when you last heard from a valid leader, plus a randomized
       timeout (e.g. 300–600ms). Start a `ticker` goroutine in `Make` that checks it every ~10ms and
       exits when `killed()`.
-- [ ] **2.4 Become a candidate.** On timeout: `currentTerm++`, vote for yourself, reset the timer,
+- [x] **2.4 Become a candidate.** On timeout: `currentTerm++`, vote for yourself, reset the timer,
       and send `RequestVote` to every peer *in its own goroutine*. Never hold `rf.mu` while calling
       `sendRequestVote`.
-- [ ] **2.5 Count votes.** In each reply goroutine: apply the term rule; ignore the reply unless you
+- [x] **2.5 Count votes.** In each reply goroutine: apply the term rule; ignore the reply unless you
       are *still a candidate in the same term*; on a majority, become leader.
-- [ ] **2.6 RequestVote handler.** Grant if the term is current, you haven't voted for someone else
+- [x] **2.6 RequestVote handler.** Grant if the term is current, you haven't voted for someone else
       this term, and the candidate's log is at least as up to date (§5.4.1: compare last *term*
       first, then last *index*). Reset your election timer only when you grant.
-- [ ] **2.7 Heartbeats.** A leader sends empty `AppendEntries` to all peers about every 100ms. In the
+- [x] **2.7 Heartbeats.** A leader sends empty `AppendEntries` to all peers about every 100ms. In the
       handler, for now: reject an old term, otherwise reset the timer and stay or become follower.
-- [ ] **2.8 Traces.** Add `rf.dlog(...)` on every role change. Run with `RAFT_DEBUG=1`.
+- [x] **2.8 Traces.** Add `rf.dlog(...)` on every role change. Run with `RAFT_DEBUG=1`.
 
 **Tests:** `TestElectionInitial`, `TestElectionReElect`, `TestElectionMany`,
 `TestElectionPartitionedLeaderStepsDown`

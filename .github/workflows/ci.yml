@@ -21,4 +21,4 @@ jobs:
       # Protocol suites are added here as each roadmap phase passes its gate:
       # Election, then Replication, then Persist.
       - name: Raft
-        run: go test -race -run 'Unit' ./raft/
+        run: go test -race -run 'Unit|Election' ./raft/

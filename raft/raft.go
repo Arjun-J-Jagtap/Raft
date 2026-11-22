@@ -199,12 +199,15 @@ func (rf *Raft) readPersist(data []byte) {
 // becomeFollower steps down to follower, moving to term if it is newer
 // (which also clears the vote). Callers must hold rf.mu
 func (rf *Raft) becomeFollower(term int) {
+	changed := term > rf.currentTerm || rf.role != follower
 	if term > rf.currentTerm {
 		rf.currentTerm = term
 		rf.votedFor = -1
 	}
 	rf.role = follower
-	rf.dlog("becomes follower")
+	if changed {
+		rf.dlog("becomes follower")
+	}
 }
 
 // resetElectionTimer picks a new random election deadline 300-600ms from now.
