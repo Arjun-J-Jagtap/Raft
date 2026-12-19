@@ -72,7 +72,6 @@ func Make(me, n int, transport Transport, persister *Persister, applyCh chan<- A
 
 	rf.resetElectionTimer()
 	go rf.ticker()
-
 	go rf.applier()
 	return rf
 }
@@ -175,13 +174,25 @@ func (rf *Raft) AppendEntries(args *AppendEntriesArgs, reply *AppendEntriesReply
 	reply.Term = rf.currentTerm
 
 	// The checkpoint: accept entries only if my log matches the leader's at
-	// PrevLogIndex. Otherwise say no, and the leader backs off and retries.
+	// PrevLogIndex. Otherwise say no, with a hint (ConflictTerm,
+	// ConflictIndex) so the leader can skip back a whole term at a time.
 	if args.PrevLogIndex >= len(rf.log) {
+		// Too short: there is nothing at PrevLogIndex to compare.
 		reply.Success = false
+		reply.ConflictTerm = -1
+		reply.ConflictIndex = len(rf.log)
 		return
 	}
-	if rf.log[args.PrevLogIndex].Term != args.PrevLogTerm {
+	if term := rf.log[args.PrevLogIndex].Term; term != args.PrevLogTerm {
+		// Report the conflicting term and where it starts in my log.
+		// log[0] has term 0, which never conflicts, so this stops by index 1.
+		first := args.PrevLogIndex
+		for rf.log[first-1].Term == term {
+			first--
+		}
 		reply.Success = false
+		reply.ConflictTerm = term
+		reply.ConflictIndex = first
 		return
 	}
 
@@ -236,7 +247,7 @@ func (rf *Raft) readPersist(data []byte) {
 }
 
 // becomeFollower steps down to follower, moving to term if it is newer
-// (which also clears the vote). Callers must hold rf.mu
+// (which also clears the vote). Callers must hold rf.mu.
 func (rf *Raft) becomeFollower(term int) {
 	changed := term > rf.currentTerm || rf.role != follower
 	if term > rf.currentTerm {
@@ -345,8 +356,9 @@ func (rf *Raft) becomeLeader() {
 const heartbeatInterval = 100 * time.Millisecond
 
 // heartbeatLoop sends AppendEntries to every peer each heartbeatInterval for
-// as long as this server is leader in term. A loop left over from an earlier
-// term notices the change and exits.
+// as long as this server is leader in term, carrying whatever entries each
+// peer is missing (none, for a peer that is caught up). A loop left over from
+// an earlier term notices the change and exits.
 func (rf *Raft) heartbeatLoop(term int) {
 	for !rf.killed() {
 		rf.mu.Lock()
@@ -378,7 +390,8 @@ func (rf *Raft) heartbeatLoop(term int) {
 	}
 }
 
-// sendHeartbeat sends one AppendEntries to peer and handles the reply.
+// sendHeartbeat sends one AppendEntries to peer and updates nextIndex,
+// matchIndex and commitIndex from the reply.
 func (rf *Raft) sendHeartbeat(peer int, args AppendEntriesArgs) {
 	var reply AppendEntriesReply
 	if !rf.sendAppendEntries(peer, &args, &reply) {
@@ -399,22 +412,38 @@ func (rf *Raft) sendHeartbeat(peer int, args AppendEntriesArgs) {
 	if reply.Success {
 		// Computed from args, not len(rf.log): entries Start appended while
 		// this RPC was in flight aren't proven yet.
-		rf.matchIndex[peer] = args.PrevLogIndex + len(args.Entries)
+		rf.matchIndex[peer] = max(rf.matchIndex[peer], args.PrevLogIndex+len(args.Entries))
 		rf.nextIndex[peer] = rf.matchIndex[peer] + 1
 		rf.advanceCommit()
-	} else if rf.nextIndex[peer] > 1 {
-		// The guess was too high; back off one entry. Index 0 is shared by
-		// every log, so nextIndex never needs to go below 1.
-		rf.nextIndex[peer]--
+		return
 	}
+
+	// Fast back-off (end of §5.3): use the follower's hint to skip a whole
+	// term per round trip instead of one entry.
+	next := reply.ConflictIndex
+	if reply.ConflictTerm != -1 {
+		// If I also have entries from ConflictTerm, they match the
+		// follower's up to my last one; resume right after it.
+		for i := len(rf.log) - 1; i > 0 && rf.log[i].Term >= reply.ConflictTerm; i-- {
+			if rf.log[i].Term == reply.ConflictTerm {
+				next = i + 1
+				break
+			}
+		}
+	}
+	// Always retry below the index that was just rejected (so the search
+	// makes progress), never raise nextIndex on a late reply, and never go
+	// below what is already proven to match.
+	rf.nextIndex[peer] = max(rf.matchIndex[peer]+1, min(next, args.PrevLogIndex, rf.nextIndex[peer]))
+	rf.dlog("S%d rejects at %d; nextIndex now %d", peer, args.PrevLogIndex, rf.nextIndex[peer])
 }
 
 // advanceCommit moves the leader's commitIndex to the highest index stored on
 // a majority, counting only entries from the current term (§5.3, §5.4.2).
 // Callers must hold rf.mu.
 func (rf *Raft) advanceCommit() {
-	// Try candidates from the end of the log down. The first N that passes
-	// is the answer, since committing N commits everything before it.
+	// Try candidates from the end of the log down. The first n that passes
+	// is the answer, since committing n commits everything before it.
 	// Indexes at or below commitIndex are already committed.
 	for n := len(rf.log) - 1; n > rf.commitIndex; n-- {
 		// The previous-term rule (§5.4.2, Figure 8): only entries from this
