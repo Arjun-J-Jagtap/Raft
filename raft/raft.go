@@ -73,8 +73,7 @@ func Make(me, n int, transport Transport, persister *Persister, applyCh chan<- A
 	rf.resetElectionTimer()
 	go rf.ticker()
 
-	// TODO(replication): start the goroutine that delivers committed
-	// entries on applyCh.
+	go rf.applier()
 	return rf
 }
 
@@ -402,9 +401,69 @@ func (rf *Raft) sendHeartbeat(peer int, args AppendEntriesArgs) {
 		// this RPC was in flight aren't proven yet.
 		rf.matchIndex[peer] = args.PrevLogIndex + len(args.Entries)
 		rf.nextIndex[peer] = rf.matchIndex[peer] + 1
+		rf.advanceCommit()
 	} else if rf.nextIndex[peer] > 1 {
 		// The guess was too high; back off one entry. Index 0 is shared by
 		// every log, so nextIndex never needs to go below 1.
 		rf.nextIndex[peer]--
+	}
+}
+
+// advanceCommit moves the leader's commitIndex to the highest index stored on
+// a majority, counting only entries from the current term (§5.3, §5.4.2).
+// Callers must hold rf.mu.
+func (rf *Raft) advanceCommit() {
+	// Try candidates from the end of the log down. The first N that passes
+	// is the answer, since committing N commits everything before it.
+	// Indexes at or below commitIndex are already committed.
+	for n := len(rf.log) - 1; n > rf.commitIndex; n-- {
+		// The previous-term rule (§5.4.2, Figure 8): only entries from this
+		// leader's own term are committed by counting replicas. Terms never
+		// decrease along a log, so nothing further down qualifies either.
+		if rf.log[n].Term != rf.currentTerm {
+			break
+		}
+
+		// The leader always holds its own entries; matchIndex covers the rest.
+		count := 1
+		for peer := range rf.n {
+			if peer != rf.me && rf.matchIndex[peer] >= n {
+				count++
+			}
+		}
+
+		if count > rf.n/2 {
+			rf.commitIndex = n
+			rf.dlog("commits through %d", n)
+			break
+		}
+	}
+}
+
+// applier delivers committed entries on applyCh, in order, for the life of
+// the server.
+func (rf *Raft) applier() {
+	for !rf.killed() {
+		rf.mu.Lock()
+		if rf.lastApplied >= rf.commitIndex {
+			// Nothing new is committed; check again shortly.
+			rf.mu.Unlock()
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+
+		rf.lastApplied++
+		msg := ApplyMsg{
+			CommandValid: true,
+			Command:      rf.log[rf.lastApplied].Command,
+			CommandIndex: rf.lastApplied,
+			CommandTerm:  rf.log[rf.lastApplied].Term,
+		}
+		rf.mu.Unlock()
+
+		// Never hold rf.mu while sending: the service may call Start (which
+		// takes rf.mu) before it reads this message, and the two would wait
+		// on each other forever.
+		rf.applyCh <- msg
 	}
 }
