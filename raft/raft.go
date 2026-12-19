@@ -94,8 +94,16 @@ func (rf *Raft) State() (term int, isLeader bool) {
 func (rf *Raft) Start(command any) (index, term int, isLeader bool) {
 	rf.mu.Lock()
 	defer rf.mu.Unlock()
-	// TODO(replication): append to the leader's log and begin replicating.
-	return -1, rf.currentTerm, false
+
+	if rf.role != leader {
+		return -1, rf.currentTerm, false
+	}
+
+	// Nothing is sent here: the next heartbeat round carries the entry.
+	rf.log = append(rf.log, LogEntry{rf.currentTerm, command})
+	ind := len(rf.log) - 1
+	rf.dlog("appends index %d", ind)
+	return ind, rf.currentTerm, true
 }
 
 // Snapshot tells Raft that the service has captured all state up to and
@@ -167,8 +175,40 @@ func (rf *Raft) AppendEntries(args *AppendEntriesArgs, reply *AppendEntriesReply
 
 	reply.Term = rf.currentTerm
 
-	// TODO(replication): check PrevLogIndex/PrevLogTerm, truncate
-	// conflicting entries, append, advance commitIndex, set reply.Success.
+	// The checkpoint: accept entries only if my log matches the leader's at
+	// PrevLogIndex. Otherwise say no, and the leader backs off and retries.
+	if args.PrevLogIndex >= len(rf.log) {
+		reply.Success = false
+		return
+	}
+	if rf.log[args.PrevLogIndex].Term != args.PrevLogTerm {
+		reply.Success = false
+		return
+	}
+
+	// Merge the entries. Skip ones I already have; at the first one that is
+	// new or conflicts, cut my log there and take the rest. Never truncate
+	// on a match: a delayed, shorter message would erase entries I already
+	// told the leader I have.
+	for i, entry := range args.Entries {
+		idx := args.PrevLogIndex + 1 + i
+		if idx < len(rf.log) && rf.log[idx].Term == entry.Term {
+			continue
+		}
+		rf.log = append(rf.log[:idx], args.Entries[i:]...)
+		rf.dlog("log now ends at %d", len(rf.log)-1)
+		break
+	}
+
+	reply.Success = true
+
+	// Commit no further than this message proved my log matches the
+	// leader's; anything after that in my log may be stale junk. Only ever
+	// move forward: a delayed message can prove less than one already did.
+	if commit := min(args.LeaderCommit, args.PrevLogIndex+len(args.Entries)); commit > rf.commitIndex {
+		rf.commitIndex = commit
+		rf.dlog("commitIndex %d", rf.commitIndex)
+	}
 }
 
 // InstallSnapshot replaces a far-behind follower's log prefix with the
@@ -290,6 +330,14 @@ func (rf *Raft) requestVote(peer int, args RequestVoteArgs, votes *int) {
 func (rf *Raft) becomeLeader() {
 	rf.role = leader
 	rf.dlog("becomes leader")
+
+	// Figure 2: reinitialized after every election. Guess that each follower
+	// is caught up (nextIndex) but trust nothing yet (matchIndex).
+	for i := range rf.n {
+		rf.nextIndex[i] = len(rf.log)
+		rf.matchIndex[i] = 0
+	}
+
 	go rf.heartbeatLoop(rf.currentTerm)
 }
 
@@ -307,20 +355,26 @@ func (rf *Raft) heartbeatLoop(term int) {
 			rf.mu.Unlock()
 			return
 		}
-		// TODO(replication): fill in PrevLogIndex, PrevLogTerm and Entries
-		// per peer from nextIndex (S15).
-		args := AppendEntriesArgs{
-			Term:         rf.currentTerm,
-			LeaderID:     rf.me,
-			LeaderCommit: rf.commitIndex,
+		// Each follower can be at a different point in the log, so build
+		// its message from its own nextIndex.
+		for peer := range rf.n {
+			if peer == rf.me {
+				continue
+			}
+			prev := rf.nextIndex[peer] - 1
+			args := AppendEntriesArgs{
+				Term:         rf.currentTerm,
+				LeaderID:     rf.me,
+				PrevLogIndex: prev,
+				PrevLogTerm:  rf.log[prev].Term,
+				// A copy: rf.log[prev+1:] alone would share memory with
+				// rf.log, which Start keeps appending to after we unlock.
+				Entries:      append([]LogEntry(nil), rf.log[prev+1:]...),
+				LeaderCommit: rf.commitIndex,
+			}
+			go rf.sendHeartbeat(peer, args)
 		}
 		rf.mu.Unlock()
-
-		for peer := range rf.n {
-			if peer != rf.me {
-				go rf.sendHeartbeat(peer, args)
-			}
-		}
 		time.Sleep(heartbeatInterval)
 	}
 }
@@ -336,5 +390,21 @@ func (rf *Raft) sendHeartbeat(peer int, args AppendEntriesArgs) {
 	defer rf.mu.Unlock()
 	if reply.Term > rf.currentTerm {
 		rf.becomeFollower(reply.Term)
+		return
+	}
+	// The reply belongs to a term that is over.
+	if rf.role != leader || rf.currentTerm != args.Term {
+		return
+	}
+
+	if reply.Success {
+		// Computed from args, not len(rf.log): entries Start appended while
+		// this RPC was in flight aren't proven yet.
+		rf.matchIndex[peer] = args.PrevLogIndex + len(args.Entries)
+		rf.nextIndex[peer] = rf.matchIndex[peer] + 1
+	} else if rf.nextIndex[peer] > 1 {
+		// The guess was too high; back off one entry. Index 0 is shared by
+		// every log, so nextIndex never needs to go below 1.
+		rf.nextIndex[peer]--
 	}
 }
