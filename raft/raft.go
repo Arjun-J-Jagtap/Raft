@@ -8,6 +8,8 @@
 package raft
 
 import (
+	"bytes"
+	"encoding/gob"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -101,6 +103,9 @@ func (rf *Raft) Start(command any) (index, term int, isLeader bool) {
 	rf.log = append(rf.log, LogEntry{rf.currentTerm, command})
 	ind := len(rf.log) - 1
 	rf.dlog("appends index %d", ind)
+	// The leader's own copy counts toward the majority in advanceCommit, so
+	// it must survive a crash too.
+	rf.persist()
 	return ind, rf.currentTerm, true
 }
 
@@ -151,6 +156,9 @@ func (rf *Raft) RequestVote(args *RequestVoteArgs, reply *RequestVoteReply) {
 		rf.resetElectionTimer()
 		reply.VoteGranted = true
 		rf.dlog("votes for S%d", args.CandidateID)
+		// Saved before the reply goes back, or a crash right after could let
+		// me vote twice in this term.
+		rf.persist()
 	}
 }
 
@@ -207,6 +215,9 @@ func (rf *Raft) AppendEntries(args *AppendEntriesArgs, reply *AppendEntriesReply
 		}
 		rf.log = append(rf.log[:idx], args.Entries[i:]...)
 		rf.dlog("log now ends at %d", len(rf.log)-1)
+		// Saved before replying Success: the leader counts that reply toward
+		// committing these entries.
+		rf.persist()
 		break
 	}
 
@@ -233,17 +244,40 @@ func (rf *Raft) InstallSnapshot(args *InstallSnapshotArgs, reply *InstallSnapsho
 // persist saves currentTerm, votedFor and the log to stable storage.
 // Callers must hold rf.mu.
 func (rf *Raft) persist() {
-	// TODO(persistence): encode the Figure 2 persistent state and
-	// rf.persister.Save it alongside the current snapshot.
+	// gob writes values one after another with no names, so readPersist
+	// must decode them in exactly this order.
+	var buf bytes.Buffer
+	enc := gob.NewEncoder(&buf)
+	for _, v := range []any{rf.currentTerm, rf.votedFor, rf.log} {
+		if err := enc.Encode(v); err != nil {
+			// Saving nothing and carrying on would break the promise this
+			// server is about to make (a vote, a Success reply).
+			panic("raft: persist: " + err.Error())
+		}
+	}
+	// Save replaces both values at once; pass the snapshot through unchanged.
+	rf.persister.Save(buf.Bytes(), rf.persister.ReadSnapshot())
 }
 
 // readPersist restores state saved by persist. Callers must hold rf.mu or
 // be the only goroutine with access to rf.
 func (rf *Raft) readPersist(data []byte) {
 	if len(data) == 0 {
-		return
+		return // first boot: nothing saved yet, keep the defaults from Make
 	}
-	// TODO(persistence): decode what persist wrote.
+	// Decode in the order persist encoded, into locals first: a half-loaded
+	// state (say, a new term with an old vote) is worse than none.
+	dec := gob.NewDecoder(bytes.NewReader(data))
+	var term, votedFor int
+	var log []LogEntry
+	for _, v := range []any{&term, &votedFor, &log} {
+		if err := dec.Decode(v); err != nil {
+			// Corrupt saved state: carrying on could mean voting twice or
+			// forgetting committed entries.
+			panic("raft: readPersist: " + err.Error())
+		}
+	}
+	rf.currentTerm, rf.votedFor, rf.log = term, votedFor, log
 }
 
 // becomeFollower steps down to follower, moving to term if it is newer
@@ -253,6 +287,7 @@ func (rf *Raft) becomeFollower(term int) {
 	if term > rf.currentTerm {
 		rf.currentTerm = term
 		rf.votedFor = -1
+		rf.persist()
 	}
 	rf.role = follower
 	if changed {
@@ -288,6 +323,9 @@ func (rf *Raft) startElection() {
 	rf.votedFor = rf.me
 	rf.resetElectionTimer()
 	rf.dlog("starts election")
+	// The new term and the vote for myself are saved before any RequestVote
+	// goes out.
+	rf.persist()
 
 	last := len(rf.log) - 1
 	args := RequestVoteArgs{
