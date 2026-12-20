@@ -118,19 +118,20 @@ the leader's log and not at 1? Why is `commitIndex` not persisted?
 
 ---
 
-## Phase 4: Crash recovery (§5.1), ~3h
+## Phase 4: Crash recovery (§5.1) ✅
 
-- [ ] **4.1 persist().** gob-encode `currentTerm`, `votedFor`, `log`;
+- [x] **4.1 persist().** gob-encode `currentTerm`, `votedFor`, `log`;
       `rf.persister.Save(state, rf.persister.ReadSnapshot())`.
-- [ ] **4.2 readPersist().** Decode the same three fields, in the same order.
-- [ ] **4.3 Call persist() everywhere they change**: term bump, vote, append, truncate. Do it
+- [x] **4.2 readPersist().** Decode the same three fields, in the same order.
+- [x] **4.3 Call persist() everywhere they change**: term bump, vote, append, truncate. Do it
       *before* replying to or sending any RPC that depends on the change.
-- [ ] **4.4** Expect `TestPersistFigure8Unreliable` to expose replication bugs that phase 3
+- [x] **4.4** Expect `TestPersistFigure8Unreliable` to expose replication bugs that phase 3
       missed. Fix them there, not with timing hacks.
 
 **Tests:** `TestPersistRestartAll`, `TestPersistRepeatedCrashes`,
 `TestPersistLeaderAndFollowerCrash`, `TestPersistFigure8`, `TestPersistFigure8Unreliable`
-**Gate:** `scripts/stress.sh -n 200 'Election|Replication|Persist'`
+**Gate:** `scripts/stress.sh -n 200 'Election|Replication|Persist'`: passed 200/200.
+`TestPersistFigure8Unreliable` passed from the first run, so 4.4 surfaced no replication bugs.
 
 Check yourself: What breaks if `votedFor` isn't persisted? What if `persist` runs *after* the reply
 is sent?
