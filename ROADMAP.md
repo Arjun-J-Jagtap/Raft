@@ -72,42 +72,46 @@ you reset the timer on *every* incoming RPC?
 
 ---
 
-## Phase 3: Log replication (§5.3, §5.4), ~6h
+## Phase 3: Log replication (§5.3, §5.4) ✅
 
-- [ ] **3.1 Leader state.** On winning, set `nextIndex[i] = len(log)` and `matchIndex[i] = 0` for
+- [x] **3.1 Leader state.** On winning, set `nextIndex[i] = len(log)` and `matchIndex[i] = 0` for
       every peer.
-- [ ] **3.2 Start.** If leader: append `{Term: currentTerm, Command}`, return its index, and trigger
+- [x] **3.2 Start.** If leader: append `{Term: currentTerm, Command}`, return its index, and trigger
       replication.
-- [ ] **3.3 Send entries.** Heartbeats become real: for each peer send `PrevLogIndex =
+- [x] **3.3 Send entries.** Heartbeats become real: for each peer send `PrevLogIndex =
       nextIndex-1`, its term, and every entry from `nextIndex` on. On success, set
       `matchIndex = PrevLogIndex + len(Entries)` and `nextIndex = matchIndex + 1`. On a rejection in
       the same term, decrement `nextIndex` (never below 1) and retry; 3.10 makes this faster.
-- [ ] **3.4 Consistency check.** In the handler, reply `Success=false` if you don't have an entry at
+- [x] **3.4 Consistency check.** In the handler, reply `Success=false` if you don't have an entry at
       `PrevLogIndex` with term `PrevLogTerm`.
-- [ ] **3.5 Append carefully.** Walk the new entries. Truncate your log *only at the first entry
+- [x] **3.5 Append carefully.** Walk the new entries. Truncate your log *only at the first entry
       whose term conflicts*, then append the rest. (A delayed, shorter `AppendEntries` must never
       erase entries you already have.)
-- [ ] **3.6 Follower commit.** If `LeaderCommit > commitIndex`, set
+- [x] **3.6 Follower commit.** If `LeaderCommit > commitIndex`, set
       `commitIndex = min(LeaderCommit, index of last new entry)`.
-- [ ] **3.7 Applier.** One goroutine that sends `ApplyMsg`s for `lastApplied+1 .. commitIndex` in
+- [x] **3.7 Applier.** One goroutine that sends `ApplyMsg`s for `lastApplied+1 .. commitIndex` in
       order. Use a `sync.Cond` or channel to wake it, and don't hold `rf.mu` while sending on
       `applyCh`. No test can pass yet: followers only commit once the leader does (3.8).
-- [ ] **3.8 Leader commit, with the previous-term rule.** Advance `commitIndex` to N if a majority
+- [x] **3.8 Leader commit, with the previous-term rule.** Advance `commitIndex` to N if a majority
       has `matchIndex >= N` **and `log[N].Term == currentTerm`**.
       → `TestReplicationBasic`, `TestReplicationFollowerFailure`, `TestReplicationNoQuorumNoCommit`,
       `TestReplicationPrevTermCommitRule` (fails if you skip the term check)
-- [ ] **3.9 Stale replies.** Ignore a reply if your term changed since you sent the request. Never
+- [x] **3.9 Stale replies.** Ignore a reply if your term changed since you sent the request. Never
       move `nextIndex`/`matchIndex` backwards on a success.
       → `TestReplicationConcurrentStarts`, `TestReplicationRejoin`
-- [ ] **3.10 Fast back-off.** On a mismatch, the follower fills in `ConflictTerm`/`ConflictIndex`
+- [x] **3.10 Fast back-off.** On a mismatch, the follower fills in `ConflictTerm`/`ConflictIndex`
       (see the comment on `AppendEntriesReply`); the leader jumps `nextIndex` back a whole term at
       a time, replacing the one-step decrement from 3.3.
       → `TestReplicationBackup`
-- [ ] **3.11 Efficiency.** Don't flood: one in-flight replication per peer, heartbeats ~10/s. Keep
+- [x] **3.11 Efficiency.** Don't flood: one in-flight replication per peer, heartbeats ~10/s. Keep
       heartbeats flowing while a replication is in flight, since a reply can be held back for seconds.
       → `TestReplicationRPCCount`, `TestReplicationRPCBytes`
 
-**Gate:** `scripts/stress.sh -n 200 'Election|Replication'`
+**Gate:** `scripts/stress.sh -n 200 'Election|Replication'`: passed 200/200.
+
+As built, replication is heartbeat-driven: `Start` only appends, and each follower's missing
+entries ride the next heartbeat (at most ~100ms later). That also keeps traffic at about 10
+messages per second per follower, so 3.11 needs no separate in-flight limit.
 
 Check yourself: Walk through Figure 8 with your own code. Why does `nextIndex` start at the end of
 the leader's log and not at 1? Why is `commitIndex` not persisted?

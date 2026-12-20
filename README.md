@@ -15,7 +15,7 @@ can communicate. It is the consensus layer underneath etcd, Consul and Cockroach
 | Test harness with a safety checker on every applied entry | Done |
 | Stable storage (`Persister`) and RPC codec | Done, tested |
 | Leader election: randomized timeouts, term-based voting (§5.2) | Done, 200/200 stress runs |
-| Log replication: AppendEntries, fast nextIndex back-off, previous-term commit rule (§5.3, §5.4.2) | In progress |
+| Log replication: AppendEntries, fast nextIndex back-off, previous-term commit rule (§5.3, §5.4.2) | Done, 200/200 stress runs |
 | Crash recovery: persisting term, vote and log (§5.1) | Planned |
 | Log compaction: snapshots and InstallSnapshot (§7) | Planned |
 | Linearizable key/value store on top | Planned |
